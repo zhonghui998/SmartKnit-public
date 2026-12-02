@@ -25,7 +25,7 @@
 
   // demo2 渲染器（W&C vertical tote）：实时预览 + 三组色板（Bag / Strap / Text）
   // Bag / Strap 的色源 = 产品 JSON 里 components[].type === "color_variant" 的 variants
-  //（每项含 code/hex/file），色板由产品模板下发，前端不硬编码，与服务端保持同源。
+  //（每项含 code/hex/file），不再在前端硬编码 hex（旧实现固定 8 色，与后端不一致）。
   const DEMO2_TEXT_COLORS = ["#FDFEFE", "#1F1B16", "#E2B862", "#A72D29", "#E6AEC1", "#5E96C4", "#4A8155", "#B0B3B7"]; // 另有 AUTO（null）
   // artwork 區默認上傳文案（非手繪類產品恢復用）
   const DEFAULT_ARTWORK_HINT = '我們會把你的相片重繪成適合針織的清晰圖案。JPG 或 PNG，最大 10MB。 We&rsquo;ll redraw your photo into a clean, knit-friendly design. JPG or PNG, up to 10&nbsp;MB.';
@@ -52,7 +52,7 @@
     return !!(currentTemplate && currentTemplate.renderer === 'demo2');
   }
 
-  // ── 可織文字：清洗規則集中在 /static/js/lk-text.js（與服務端清洗規則一致）──
+  // ── 可織文字：清洗規則集中在 /static/js/lk-text.js（與後端 normalize_text 逐字一致）──
   // 綁定（含輸入法保護）也在 lk-text.js，這裡只傳入欄位設定，避免兩處各寫一份而走樣。
   // 防禦：若 lk-text.js 未載入，退回最小實作（僅轉大寫），不讓整個定制器崩掉。
   const LK = window.LKText || {
@@ -424,7 +424,7 @@
       }
       // 不設 HTML maxlength：輸入法合成中途會被截斷（中文打不出來），長度改由 bindText 控
       input.removeAttribute('maxlength');
-      // 清洗 + 提示與服務端同一套字元規則（支援數字與常用標點；撇號自動移除並提示）
+      // 清洗 + 提示與後端同一白名單（支援數字與常用標點；撇號自動移除並提示）
       lkBindTextInput(input, ta, $('#text-hint'), () => {
         clearTimeout(input._lkGenericTimer);
         input._lkGenericTimer = setTimeout(autoPreview, 300);
@@ -641,7 +641,7 @@
       allComps.forEach(c => {
         if (c.artwork && c.artwork.style_templates) styles.push(...c.artwork.style_templates);
       });
-      // 默认 Auto：由服务按内容类型自动选择处理方式，用户可下拉覆盖
+      // 默认 Auto：后端自动判断人物/动物/风景/物件，用户可下拉覆盖
       // 風格名雙語：模板 label 為英文，這裡補上繁體（香港客戶）
       const STYLE_ZH = {
         'Standard knit': '標準針織', 'Cartoon flat': '卡通平塗', 'Illustration': '插畫風',
@@ -806,7 +806,7 @@
     viewNote.classList.remove('hidden');
 
     // 三组 swatch：Bag / Strap / Text（Text 组带 AUTO）
-    // Bag / Strap 的色源来自模板 components[].color_variant.variants（与可选色一致）
+    // Bag / Strap 的色源来自模板 components[].color_variant.variants（与后端支持的色一致）
     const colorWrap = $('#color-sections');
     colorWrap.innerHTML = '';
     renderDemo2ColorGroup(colorWrap, 'bagColor', '袋身顏色 Bag colour', getDemo2Colors('bag'), false);
@@ -1076,9 +1076,9 @@
   /* ── 顏色聯動（模板 color_link）─────────────────────────────────────
      登機牌：條碼 + 全部文字欄一色；basic tag：左右欄文字一色。
      聯動部位的色值在提交／計色時由 linkedSel 統一計出：
-     - 文字欄直接用 linkedSel（hex 或 AUTO，服務端支援 hex 色值）
+     - 文字欄直接用 linkedSel（hex 或 AUTO，後端 _resolve_text_color 原生支持 hex）
      - 條碼是 color_variant（只收 code），把 hex 映射到最接近的 variant code；
-       AUTO 時按本體深淺配黑/白（與服務端文字配色規則一致）。────── */
+       AUTO 時按本體深淺配黑/白（與後端文字自動配色同一規則）。────── */
   function _rgbDist(h1, h2) {
     const p = (h) => [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)];
     const a = p(h1), b = p(h2);
@@ -1127,7 +1127,7 @@
      顏色數量上限：工廠每件成品最多接受 5 種不同紗線顏色。
      逐個收集「本體 / 條碼 / 裝飾線 / 袋身 / 肩帶 / 文字」等實際用色
      （代號如 B/Br/DB 先按 color_variant 解析成 #RRGGBB；AUTO 文字按
-     承印部件亮度解析成黑或白，與服務端文字配色規則一致）。
+     承印部件亮度解析成黑或白，與後端 _resolve_text_color 同一規則）。
      ────────────────────────────────────────────────────────────────────── */
   var MAX_DESIGN_COLORS = 5;
   var _HEX_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -1172,7 +1172,7 @@
     var max = Number(t.max_colors) || MAX_DESIGN_COLORS;
 
     if (isDemo2()) {
-      // 未选色时按模板默认色计（与服务端默认色规则一致）
+      // 未选色时按模板默认色计（后端同样回落到 defaults）
       var defsD2 = t.defaults || {};
       var bagHex = demo2State.bagColor || defsD2.bag_color;
       var strapHex = demo2State.strapColor || defsD2.strap_color;
@@ -1281,7 +1281,7 @@
 
   /**
    * 拉取合成图。
-   * 默认返回预览：经压缩的 JPEG（换色/改字体积与耗时大幅下降）；
+   * 默认返回预览：后端已缩到 ≤720px 的 JPEG（换色/改字体积与耗时大幅下降）；
    * opts.full=true 返回全分辨率 PNG（成品/生产用，提交 save-image）。
    * 兼容两种响应：
    *   - 二进制图片（Content-Type: image/jpeg|image/png）→ 转 dataURL；
@@ -1305,7 +1305,7 @@
       ? (res.headers.get('content-type') || '') : '';
     if (ct.indexOf('image/') === 0) {
       // 二進制圖片（預覽 image/jpeg，成品 image/png）；meta 從回應頭取
-      // （選色對比警告就放在回應頭的 meta 裡）
+      // （選色對比警告 warnings 就放在裡面，見 product_engine.contrast_warnings）
       let meta = null;
       try {
         const raw = res.headers.get('X-Composite-Meta');
@@ -1337,7 +1337,7 @@
   }
 
   // ── 文字色撞色即時檢查（basic tag 左右欄自訂顏色用）──
-  // WCAG 對比度：與服務端對比警告同一標準（< 2.0 視為太接近）
+  // WCAG 對比度：與後端 contrast_warnings 同一標準（< 2.0 視為太接近）
   function _hexLuma(hex) {
     const m = /^#?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$/.exec(hex || '');
     if (!m) return 1;
@@ -1351,7 +1351,7 @@
 
   /**
    * 刷新某一「文字顏色」行的撞色提示：選中色 vs 當前吊牌色。
-   * AUTO 不提示（服務端會按牌色自動配黑/白，永不撞色）。
+   * AUTO 不提示（後端會按牌色自動配黑/白，永不撞色）。
    */
   function updateTextColorHint(row) {
     if (!row) return;
@@ -1380,7 +1380,7 @@
   }
 
   /**
-   * 顯示／隱藏「選色對比」警告（由服務端回傳的對比結果生成）。
+   * 顯示／隱藏「選色對比」警告（後端 contrast_warnings 生成）。
    * 客戶把文字/條碼選成與底色同色時，織出來會看不清 —— 提示但不攔截下單。
    */
   function renderContrastWarnings(warnings) {
@@ -1847,7 +1847,7 @@
     }
     const seq = beginRedraw();   // 只認最新一次生圖（換圖競態防護）
     setLoading(true);
-    // 有文字时走清晰字型排版（约 1 秒、笔画和孔洞都可控），
+    // 有文字时后端会走矢量字模（约 1 秒、笔画和孔洞都可控），
     // 只有纯图形才交给 AI。提示文案必须跟着说，否则客户以为要等 25 秒。
     if (text || shapes.length) {
       showBusyStatus('正在用清晰字體排版——約 1 秒… Laying out your text as crisp type — about a second…');
@@ -1862,7 +1862,7 @@
         body: JSON.stringify({
           image: b64, text, shapes,
           ink: getParamColor('ink'), body_color: getParamColor('body'),
-          // 语义字段：据此选择「标准剪影」或「照原稿描」的生成方式。
+          // 语义字段：后端据此选「文生图标准剪影」或「图生图照原稿描」。
           // subject 一律以输入框当前值为准（客户可能刚改过），不读模块变量——
           // 实测模块变量会被识别回调覆盖，导致改了名字仍发旧值。
           subject: (($('#sketch-subject') && $('#sketch-subject').value.trim()) || _sketchSubject),
@@ -1934,8 +1934,9 @@
         body: JSON.stringify({
           image: b64,
           style: $('#style-select').value,
-          // 手繪兩色工藝：設計圖的底色 = 客戶此刻選的本體色，需隨圖一併傳遞，
-          // 才能保證成品底色與客戶所選一致。
+          // 手繪兩色工藝：設計圖的底色 = 客戶此刻選的本體色。不傳的話後端
+          // 按模板默認（紅色）重映射 → 客戶先選藍色再上載，出來的還是紅底
+          //（2026-11-25 客戶實測發現）。
           ink: getParamColor('ink'),
           body_color: getParamColor('body')
         })
@@ -2214,7 +2215,7 @@
     const r = img.getBoundingClientRect();
     if (!r.width) return null;
     // 顯示坐標 → 合成圖自然像素。注意 design_rect 是「合成原圖」坐標，
-    // 而顯示的預覽經過壓縮縮放——必須按比例換算，不能直接比較。
+    // 而顯示的預覽被 _send_composite 縮過（≤720px）——必須按比例換算，不能直接比較。
     const cx = (ev.clientX - r.left) * (img.naturalWidth / r.width);
     const cy = (ev.clientY - r.top) * (img.naturalHeight / r.height);
     const rect = _regionState.rect;
@@ -2390,7 +2391,7 @@
   }
 
   let _redrawImageOnly = false;   // 本次 AI 重绘是否为「纯图案、无文字」
-  // 识别出的图案语义：决定用「标准剪影」还是「照原稿描」的生成方式。
+  // 识别出的图案语义：决定后端用「文生图标准剪影」还是「图生图照原稿描」。
   // 实测文生图剪影墨量是图生图的 3 倍、形状饱满（173 → 513 针），
   // 但只在「有公认标准造型的常见物体」上成立，自创/logo 必须照原稿描。
   let _sketchSubject = '';
@@ -2522,9 +2523,9 @@
   }
 
   /**
-   * 把服務端回傳的圖片位址補全為絕對 URL。
-   * 服務端可能回傳相對路徑，iframe 頁面的 origin 即服務網域名。
-   * @param {string} url 服務端回傳的 url
+   * 把后端返回的图片地址兜底成绝对 URL。
+   * 后端可能返回相对路径 /api/image/xxx.png，iframe 页面的 origin 即引擎域名。
+   * @param {string} url 后端返回的 url
    * @returns {string} 绝对 URL；空输入返回空字符串
    */
   function toAbsoluteUrl(url) {
@@ -2575,8 +2576,9 @@
 
   /**
    * 保存成品图：POST 成品图 dataURL，返回绝对 URL。
-   * 接口候选按序尝试：产品级 /api/product/<pid>/save-image →
-   * /api/save-image（返回 {url, filename}），两者均统一过 toAbsoluteUrl 兜底。
+   * 接口候选按序尝试：产品级 /api/product/<pid>/save-image（设计文档口径，
+   * 后端上线后优先走）→ legacy /api/save-image（当前服务器实际暴露的接口，
+   * 返回 {url, filename}，url 已可绝对化，仍统一过 toAbsoluteUrl 兜底）。
    * 全部失败才抛错，由调用方降级（preview 空串 + console.error + 照常回传）。
    * @param {string} pid 产品 id
    * @param {string} dataUrl 预览图 dataURL
