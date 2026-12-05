@@ -802,6 +802,33 @@ body {
   color: #fff;
   text-shadow: 0 0 2px rgba(0, 0, 0, .55);
 }
+/* 線稿填色：AI 建議色 chip——虛線金邊 + 右下角星標，客戶一眼看到推薦色 */
+.region-chip.is-advice {
+  border: 2px dashed #C9A227;
+  box-shadow: 0 0 0 1px rgba(201, 162, 39, .35);
+}
+.region-chip.is-advice::before {
+  content: '★';
+  position: absolute;
+  right: -4px; bottom: -5px;
+  font-size: 11px;
+  color: #C9A227;
+  text-shadow: 0 0 2px #fff;
+}
+.region-row .region-advice-tag {
+  font-size: 11px;
+  color: #8A6D1C;
+  background: rgba(201, 162, 39, .12);
+  border-radius: 8px;
+  padding: 2px 7px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+/* 線稿模式未填色區域的佔位色塊：白底虛線框，表達「這裡等你填色」 */
+.region-swatch.is-blank {
+  background: #fff;
+  border: 2px dashed rgba(28, 25, 23, .35);
+}
 @media (max-width: 760px) {
   .region-chip { width: 30px; height: 30px; }   /* 手機加大點擊區 */
   .region-chip.is-current::after { line-height: 26px; }

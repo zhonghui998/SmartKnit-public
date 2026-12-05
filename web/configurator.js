@@ -14,7 +14,11 @@
   // 轮廓填色模式（2026-12-05 试点）：full=AI 全色（原行为）/ outline=粗轮廓+每区纯色填色本。
   // 仅试点款显示切换按钮；后端另有白名单双重拦截，未试点产品即使传值也走原路径。
   let aiMode = 'full';
+  let _colorAdvice = '';                      // 線稿模式：AI 配色建議（主體識別時順帶輸出）
   const OUTLINE_PILOT_PIDS = new Set(['myo_a3_print', 'myo_coaster']);
+  // 纯文字针织款（W&C 吊牌/织带）：无 AI 设计图，但预览必须直接显示织造 BMP
+  // （与生产 100% 同源）。这类款不依赖 currentDesign，用小步白名单放行。
+  const BMP_TEXT_PIDS = new Set(['custom_tag']);
   let sketchOrder = { text: '', shapes: [], mode: 'standard' }; // 手繪匙扣識別確認後的內容（進生產郵件；mode: standard=黑體豎排 / ai=AI重繪）
   let currentView = null;   // 多视图产品（MYO）当前视图 id
   let lockedPid = null;     // 锁定模式（产品页 Customize 进入）下强制使用的产品 id
@@ -1267,6 +1271,10 @@
       });
     }
     if (currentDesign) params.design = currentDesign;
+    // 所见即所得：① MYO 系列有设计图 ② 纯文字针织款（custom_tag 吊牌）
+    // 预览直接要「织造 BMP 本身」（后端走与生产同一个 make_production_bmp），
+    // PNG 合成图只留给下单成品图（full=true，后端有 not full 保护）。
+    if (_bmpPreviewActive()) params.preview_bmp = true;
     // 手繪匙扣：識別確認後的織字內容（進 spec → 生產郵件正文）
     if (currentPid && /^myo_keychain_art/.test(currentPid) && (sketchOrder.text || sketchOrder.shapes.length)) {
       params.sketch_text = sketchOrder.text;
@@ -1283,6 +1291,18 @@
       params.art_order = taOrder;
     }
     return params;
+  }
+
+  /**
+   * 是否走「织造 BMP 预览」：MYO 系列且已有 AI 设计图时，左图直接显示
+   * 生产 BMP（与生产 100% 同源）。collectParams 与区域点图映射共用此判定。
+   */
+  function _bmpPreviewActive() {
+    const pid = lockedPid || currentPid || ($('#product-select') && $('#product-select').value) || '';
+    // 纯文字针织款（吊牌/织带）：无 AI 设计图，预览恒等于织造 BMP
+    if (BMP_TEXT_PIDS.has(pid)) return true;
+    // MYO 系列：有 AI 设计图时预览才等于织造 BMP（无图时仍展示产品 PNG 合成图）
+    return !!(currentDesign && /^myo_/.test(pid));
   }
 
   /**
@@ -1436,8 +1456,11 @@
   // 相片」也能觸發 change，讀完會把 input.value 清空（清空後 files 為空）。
   // 識別完成後自動接續的 AI 重繪需要同一張檔案的 base64，故在此留存。
   let _photoFile = null;
-  const PHOTO_OK_TYPES = /^image\/(jpeg|jpg|png|webp|gif|bmp)$/i;
-  const PHOTO_OK_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
+  // HEIC/HEIF（iPhone 原生格式）直接放行：服務端已裝 pillow-heif 原生解碼，
+  // 客戶不必再自己轉 JPG（2026-12-05 起）。typeOk/extOk 任一通過即可——
+  // 部分安卓/微信 webview 對 HEIC 的 file.type 會回空字串，靠擴展名兜底。
+  const PHOTO_OK_TYPES = /^image\/(jpeg|jpg|png|webp|gif|bmp|heic|heif)$/i;
+  const PHOTO_OK_EXT = /\.(jpe?g|png|webp|gif|bmp|hei[cf])$/i;
 
   /** 校驗相片檔案；不通過返回雙語錯誤文案，通過返回 null。 */
   function validatePhotoFile(file) {
@@ -1445,10 +1468,7 @@
     const typeOk = PHOTO_OK_TYPES.test(file.type || '');
     const extOk = PHOTO_OK_EXT.test(file.name || '');
     if (!typeOk && !extOk) {
-      if (/heic|heif/i.test(file.type || '') || /\.hei[cf]$/i.test(file.name || '')) {
-        return '此相片是 iPhone 的 HEIC 格式，請在 iPhone「設定 → 相機 → 格式」選「相容性最佳」，或先轉存為 JPG／PNG 再上載。 This photo is in HEIC format — please switch your iPhone to "Most Compatible" camera format, or convert it to JPG/PNG first.';
-      }
-      return '此檔案不是支援的圖片格式，請用 JPG 或 PNG。 This file is not a supported image — please use JPG or PNG.';
+      return '此檔案不是支援的圖片格式，請用 JPG／PNG／HEIC。 This file is not a supported image — please use JPG, PNG or HEIC.';
     }
     if (file.size > PHOTO_MAX_MB * 1024 * 1024) {
       return `相片太大（${(file.size / 1024 / 1024).toFixed(1)}MB），上限 ${PHOTO_MAX_MB}MB，請先縮小再上載。 Photo too large (${(file.size / 1024 / 1024).toFixed(1)}MB) — the limit is ${PHOTO_MAX_MB}MB, please shrink it first.`;
@@ -1473,7 +1493,12 @@
     box.innerHTML = '<img class="photo-chosen__thumb" alt="">'
       + '<span class="photo-chosen__name"></span>'
       + '<span class="photo-chosen__size"></span>';
-    box.querySelector('img').src = url;
+    const thumb = box.querySelector('img');
+    thumb.src = url;
+    // HEIC 在 Chrome／安卓 webview 上 <img> 解不了（Safari 可以）——
+    // 縮圖掛了就藏起來，只顯示檔名／大小，絕不影響上載流程本身。
+    thumb.addEventListener('error', () => { thumb.style.display = 'none'; });
+    thumb.addEventListener('load', () => { thumb.style.display = ''; });
     box.querySelector('.photo-chosen__name').textContent = file.name || 'photo';
     box.querySelector('.photo-chosen__size').textContent = (file.size / 1024 / 1024).toFixed(1) + 'MB';
     box.classList.remove('hidden');
@@ -1929,20 +1954,115 @@
       + '<div class="view-tabs">'
       + '<button type="button" class="view-tab active" data-mode="full">🎨 AI 全色 Full colour</button>'
       + '<button type="button" class="view-tab" data-mode="outline">🧵 輪廓填色 Outline + fill</button>'
+      + '<button type="button" class="view-tab" data-mode="lineart">⬜ 線稿填色 Colour-in</button>'
+      + '</div>'
+      + '<div class="view-tabs" style="margin-top:6px">'
+      + '<button type="button" class="view-tab" id="desat-btn">⬛ 去色 Black outline only</button>'
       + '</div>'
       + '<small id="ai-mode-hint">輪廓填色：AI 先畫粗線條分區、每區填一個純色，方便你逐塊換紗色。 '
-      + 'Outline + fill: the AI draws bold outlined regions each filled with one solid colour, so you can recolour each area.</small>';
-    tabs.querySelectorAll('.view-tab').forEach(btn => {
+      + 'Outline + fill: the AI draws bold outlined regions each filled with one solid colour, so you can recolour each area.</small>'
+      + '<small id="desat-hint">⬛ 去色：一鍵去掉圖案全部顏色，只留黑色線稿，然後逐區自己揀紗線色填色。 '
+      + 'Strip every colour from the artwork, keeping only the black outlines — then colour it in yourself.</small>';
+    tabs.querySelectorAll('.view-tab[data-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         aiMode = btn.dataset.mode;
         tabs.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('active', b === btn));
         const hint = $('#ai-mode-hint');
         if (hint) hint.textContent = aiMode === 'outline'
           ? '輪廓填色：AI 直接出「粗輪廓＋每區純色」的針織大色塊，和你逐塊換色時所見一致。'
+          : aiMode === 'lineart'
+          ? '線稿填色：AI 只畫閉合黑線輪廓、每區留白，重繪後你逐區點選、自己揀紗線色填色（AI 會給配色建議）。 '
+            + 'Colour-in: the AI draws closed black outlines with blank regions — tap each region to fill in your own yarn colour.'
           : 'AI 全色：我們會按相片重繪成適合針織的清晰彩色圖案。';
       });
     });
+    // 注意：tabs 此刻還是脫離 DOM 的 detached 節點（最後才 insertBefore），
+    // 必須用 tabs.querySelector 在子樹內查——document.querySelector 會拿到 null，
+    // 導致「去色」按鈕點擊完全無反應（2026-12-05 實測事故）。
+    const desatBtn = tabs.querySelector('#desat-btn');
+    if (desatBtn) desatBtn.addEventListener('click', desaturateDesign);
     if (aiBtn && aiBtn.parentNode) aiBtn.parentNode.insertBefore(tabs, aiBtn);
+  }
+
+  // ── 去色：把當前圖案壓成「純黑線稿 + 白底」，全部顏色去掉 ─────────────
+  // 客戶視角規則「只留黑色線稿」：
+  // · 深色像素（亮度<110）且不在大色塊內部 → 留作黑線（輪廓、1-2 針細線）
+  // · 大色塊內部的深色像素（7×7 鄰域 ≥80% 都是深色）→ 鏤空變白——
+  //   客戶填過的深色區／照片深色區不會殘留成一坨黑，只留一圈輪廓線。
+  //   窗口取 7×7：≤6-7 針的線條整條保留，只有大色塊（>10 針）內部才鏤空。
+  // · 其餘全部變白（透明背景視為白）。處理在針數級設計圖上做（1 像素=1 針），
+  //   去色後自動重新識別區域並進入逐區填色；織造 BMP 由同一張設計圖生成，
+  //   預覽=生產所見即所得。
+  function desaturateDesign() {
+    const pid = lockedPid || currentPid || $('#product-select').value;
+    if (!currentDesign) {
+      $('#ai-status').textContent = '請先重繪出圖案，再按去色。 Please redraw the artwork first, then strip the colours.';
+      return;
+    }
+    setLoading(true);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.width, h = img.height;
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const src = ctx.getImageData(0, 0, w, h).data;
+        const dark = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) {
+          const a = src[i * 4 + 3];
+          const r = a < 128 ? 255 : src[i * 4],
+                g = a < 128 ? 255 : src[i * 4 + 1],
+                b = a < 128 ? 255 : src[i * 4 + 2];
+          dark[i] = (r * 299 + g * 587 + b * 114) / 1000 < 110 ? 1 : 0;
+        }
+        const out = ctx.createImageData(w, h);
+        const od = out.data;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x, o = i * 4;
+            let black = false;
+            if (dark[i]) {
+              let cnt = 0, tot = 0;
+              for (let dy = -3; dy <= 3; dy++) {
+                const yy = y + dy; if (yy < 0 || yy >= h) continue;
+                for (let dx = -3; dx <= 3; dx++) {
+                  const xx = x + dx; if (xx < 0 || xx >= w) continue;
+                  tot++; cnt += dark[yy * w + xx];
+                }
+              }
+              black = tot > 0 && cnt / tot < 0.80;   // 大色塊內部 → 鏤空變白
+            }
+            if (black) { od[o] = 26; od[o + 1] = 26; od[o + 2] = 26; }
+            else { od[o] = 255; od[o + 1] = 255; od[o + 2] = 255; }
+            od[o + 3] = 255;
+          }
+        }
+        ctx.putImageData(out, 0, 0);
+        currentDesign = cv.toDataURL('image/png').split(',')[1];
+        // 去色即進入線稿填色流程：重算區域，客戶逐區點選填色
+        aiMode = 'lineart';
+        document.querySelectorAll('#ai-mode-tabs .view-tab[data-mode]').forEach(b =>
+          b.classList.toggle('active', b.dataset.mode === 'lineart'));
+        const hint = $('#ai-mode-hint');
+        if (hint) hint.textContent = '已去色——圖案只剩黑色線稿，點任何封閉區域揀紗線色填色。 Colours stripped — tap any region to fill in a yarn colour.';
+        hideRegionPanel();
+        setupRegionPanel(pid, currentDesign).catch(err => console.warn('region panel:', err));
+        preview().catch(err => console.warn('preview:', err));
+        $('#ai-status').textContent = '已去色——現在可以逐區點選填色。 Colours stripped — tap regions to fill in your own colours.';
+      } catch (e) {
+        console.error(e);
+        $('#ai-status').textContent = '⚠️ 去色失敗，請再試一次。 Sorry, stripping colours failed — please try again.';
+      } finally {
+        setLoading(false);
+      }
+    };
+    img.onerror = () => {
+      setLoading(false);
+      $('#ai-status').textContent = '⚠️ 去色失敗（圖片載入異常），請重新重繪。 Could not strip colours — please redraw first.';
+    };
+    img.src = currentDesign.startsWith('data:') ? currentDesign : 'data:image/png;base64,' + currentDesign;
   }
 
   async function runAiRedraw() {
@@ -1973,6 +2093,8 @@
           style: $('#style-select').value,
           // 轮廓填色试点：告知后端本次用「填色本」路径（后端对试点款白名单二次校验）
           outline_mode: aiMode === 'outline',
+          // 線稿填色：AI 只出閉合黑線稿、區域留白，客戶逐區點選填色
+          lineart_mode: aiMode === 'lineart',
           // 手繪兩色工藝：設計圖的底色 = 客戶此刻選的本體色。不傳的話後端
           // 按模板默認（紅色）重映射 → 客戶先選藍色再上載，出來的還是紅底
           //（2026-11-25 客戶實測發現）。
@@ -1984,6 +2106,11 @@
       if (data.error) throw new Error(data.error);
       if (!isLatestRedraw(seq)) return;        // 舊請求晚到：丟棄，不覆蓋新結果
       currentDesign = data.design;
+      // 線稿模式：解析 AI 配色建議（prompt 末尾約定分隔符），供填色面板展示
+      _colorAdvice = '';
+      if (aiMode === 'lineart' && data.prompt && data.prompt.indexOf('<<<COLOR_ADVICE>>>') >= 0) {
+        _colorAdvice = String(data.prompt.split('<<<COLOR_ADVICE>>>')[1] || '').trim();
+      }
       // 記住這張設計圖烙進去的底色/圖案色，之後換本體色時據此重染
       _designBodyHex = getParamColor('body');
       _designInkHex = getParamColor('ink');
@@ -2031,6 +2158,33 @@
     return best;
   }
 
+  // 線稿填色：AI 配色建議解析。AI 輸出的是英文顏色名句子（如 "deep navy, cream,
+  // ocean blue"），這裡映射到 hex 再吸附到實際紗線色板，讓建議色一定可織。
+  const ADVICE_NAME_HEX = {
+    'white': '#FFFFFF', 'cream': '#F5EFE6', 'ivory': '#F1E9D9', 'beige': '#D9C7A7',
+    'black': '#1F1B16', 'charcoal': '#3A3A3A', 'grey': '#8A8A8A', 'gray': '#8A8A8A',
+    'navy': '#1F2A44', 'deep navy': '#16213E', 'blue': '#2B5EA7', 'ocean blue': '#3E7CB1',
+    'sky blue': '#9CC3E5', 'teal': '#2F7F7F', 'red': '#C03A2B', 'dark red': '#8E2A20',
+    'wine': '#722F37', 'burgundy': '#6D2323', 'green': '#3E7C4F', 'dark green': '#2F5233',
+    'olive': '#6B7A3A', 'yellow': '#E3C567', 'gold': '#C9A227', 'orange': '#D97B29',
+    'rust': '#B15B2E', 'pink': '#E7A6B8', 'purple': '#6C4E8E', 'lavender': '#B9A7D0',
+    'brown': '#6E4B2A', 'coffee': '#4E342E'
+  };
+  function parseColorAdvice(text, yarns) {
+    const out = [];
+    const low = String(text || '').toLowerCase();
+    if (!low) return out;
+    // 長詞優先匹配（deep navy 先於 navy）
+    Object.keys(ADVICE_NAME_HEX)
+      .sort((a, b) => b.length - a.length)
+      .forEach(name => {
+        if (low.indexOf(name) < 0) return;
+        const hex = _nearestYarn(ADVICE_NAME_HEX[name], yarns);
+        if (hex && out.indexOf(hex) < 0) out.push(hex);
+      });
+    return out;
+  }
+
   function ensureRegionPanel() {
     let p = $('#region-panel');
     if (p) return p;
@@ -2058,10 +2212,12 @@
     if (t && t.hide_smart_colors) return;
     // 仅在模板有纱线调色板（可换色）时启用；单色/文字类产品自动跳过
     if (!t || !t.palette || !Object.keys(t.palette).length) return;
+    const isLineart = aiMode === 'lineart';
     const res = await fetch('/api/region-analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ design: designB64, product_type: pid, min_pct: 1.0, outline: false })
+      body: JSON.stringify({ design: designB64, product_type: pid, min_pct: isLineart ? 0.3 : 1.0,
+                             outline: false, lineart: isLineart })
     });
     const data = await res.json();
     if (data.error || !data.regions || data.regions.length < 2) return;   // 单区域无换色意义
@@ -2085,6 +2241,12 @@
         _regionState.index = { width: cv.width, height: cv.height, data: cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data };
       } catch (e) { console.warn('region index:', e); }
     }
+    // BMP 預覽模式：預覽圖就是織物 BMP 本身（整幅 = 設計圖，無產品合成幾何），
+    // 點圖映射直接用「整幅圖 ↔ 區域索引」的等比對應，design_rect 不適用。
+    if (_regionState.index && _bmpPreviewActive()) {
+      _regionState.rect = { x: 0, y: 0, w: _regionState.index.width, h: _regionState.index.height,
+                            canvas_w: _regionState.index.width, canvas_h: _regionState.index.height };
+    }
     const p = ensureRegionPanel();
     p.innerHTML = '';
     const title = document.createElement('div');
@@ -2094,6 +2256,14 @@
     note.className = 'region-panel__note';
     note.textContent = '直接點擊圖案入面嘅區域（例如狗狗、草地）揀選佢，再揀毛線色；亦可以用下面嘅下拉選單。 Tap a part of the design — e.g. the dog or the grass — then pick a yarn colour.';
     p.appendChild(title); p.appendChild(note);
+    // 線稿填色：AI 配色建議總覽（主體識別時 AI 順帶給出的和諧配色）
+    if (isLineart && _colorAdvice) {
+      const adv = document.createElement('div');
+      adv.className = 'region-panel__note';
+      adv.textContent = '🤖 AI 配色建議：' + _colorAdvice
+        + '（每區帶 ★ 的色塊就是推薦色，可採納亦可自選任何紗色）';
+      p.appendChild(adv);
+    }
     // 一鍵還原：換色後回到 AI 重繪最初的紗線配色（不重算區域，只換映射）
     const undoBtn = document.createElement('button');
     undoBtn.type = 'button';
@@ -2112,10 +2282,22 @@
     resetBtn.addEventListener('click', () => regionReset());
     p.appendChild(resetBtn);
     const rows = document.createElement('div');
+    const groups = [];
+    if (isLineart) {
+      // 線稿填色：每個封閉區都是白色，按 hex 合併會把全部區域併成一行——
+      // 線稿模式必須逐區獨立一行，客戶才能一區一區自己填色。
+      // AI 建議色按區域大小輪轉分配（最大區給第一個建議色，依此類推）。
+      const adviceHexes = parseColorAdvice(_colorAdvice, yarns);
+      data.regions.forEach(r => {
+        if (_regionState.bgIds.includes(String(r.id))) return;
+        groups.push({ hex: (r.hex || '#FFFFFF').toUpperCase(), ids: [String(r.id)],
+                      cells: r.cells || 0, blank: true,
+                      advice: adviceHexes.length ? adviceHexes[groups.length % adviceHexes.length] : null });
+      });
+    } else {
     // 同色區域合併成一行：一片草地被主體隔成 3 塊時，客戶心智是「草地」一件事，
     // 不是 3 個碎塊。按代表色分組後每行改色會同時套用到同組所有區域，
     // 點圖命中任一塊也高亮同一行（整片一起換，符合直覺）。
-    const groups = [];
     const groupByHex = {};
     data.regions.forEach(r => {
       if (_regionState.bgIds.includes(String(r.id))) return;   // 背景区域不提供换色（镂空后由袋身色呈现）
@@ -2127,14 +2309,15 @@
       groupByHex[key].ids.push(String(r.id));
       groupByHex[key].cells += (r.cells || 0);
     });
+    }
     groups.forEach(g => {
       const row = document.createElement('div');
       row.className = 'region-row';
       row.dataset.group = g.hex;
       const sw = document.createElement('span');
-      sw.className = 'region-swatch';
-      sw.style.background = g.hex;
-      const current = _nearestYarn(g.hex, yarns);
+      sw.className = 'region-swatch' + (g.blank ? ' is-blank' : '');
+      sw.style.background = g.blank ? '#FFFFFF' : g.hex;
+      const current = _nearestYarn(g.blank ? '#FFFFFF' : g.hex, yarns);
       g.ids.forEach(rid => {
         _regionState.defaults[rid] = current;   // 一鍵還原的基準：AI 重繪原始配色
         _regionState.rows[rid] = row;           // 同組共用一行
@@ -2172,9 +2355,10 @@
         const up = y.toUpperCase();
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'region-chip' + (up === current.toUpperCase() ? ' is-current' : '');
+        chip.className = 'region-chip' + (up === current.toUpperCase() ? ' is-current' : '')
+          + (g.advice && up === String(g.advice).toUpperCase() ? ' is-advice' : '');
         chip.style.background = y;
-        chip.title = up;
+        chip.title = up + (g.advice && up === String(g.advice).toUpperCase() ? '（AI 建議 AI suggestion）' : '');
         chip.setAttribute('aria-label', '毛線色 ' + up);
         chip.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -2188,6 +2372,12 @@
       cnt.className = 'region-count';
       cnt.textContent = g.cells + ' 針 stitches';
       row.appendChild(sw); row.appendChild(cnt);
+      if (g.advice) {
+        const tag = document.createElement('span');
+        tag.className = 'region-advice-tag';
+        tag.textContent = '★ AI 建議';
+        row.appendChild(tag);
+      }
       row.appendChild(palette);
       (_regionState.groups = _regionState.groups || []).push({
         ids: g.ids, hex: g.hex, defaultYarn: current, setHex: selHex
