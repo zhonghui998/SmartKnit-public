@@ -11,6 +11,10 @@
   let linkedSel = null;         // 聯動顏色選中值（模板 color_link：登機牌「文字+條碼」、吊牌「左右欄文字」共用一色）
   let linkedKeysCached = null;  // 聯動 key 集合（renderControls 時刷新，供 collectParams/designColors 判斷）
   let currentDesign = null; // AI 生图后得到的 base64 针织化设计图
+  // 轮廓填色模式（2026-12-05 试点）：full=AI 全色（原行为）/ outline=粗轮廓+每区纯色填色本。
+  // 仅试点款显示切换按钮；后端另有白名单双重拦截，未试点产品即使传值也走原路径。
+  let aiMode = 'full';
+  const OUTLINE_PILOT_PIDS = new Set(['myo_a3_print', 'myo_coaster']);
   let sketchOrder = { text: '', shapes: [], mode: 'standard' }; // 手繪匙扣識別確認後的內容（進生產郵件；mode: standard=黑體豎排 / ai=AI重繪）
   let currentView = null;   // 多视图产品（MYO）当前视图 id
   let lockedPid = null;     // 锁定模式（产品页 Customize 进入）下强制使用的产品 id
@@ -746,6 +750,8 @@
       } else if (aiBtn) {
         aiBtn.textContent = '重新繪製我的相片 Redraw my photo';
         $('#ai-btn').onclick = runAiRedraw;
+        // 轮廓填色试点：在 AI 重绘按钮前插入「AI 全色 / 轮廓填色」切换（仅白名单款）
+        setupAiModeTabs();
       }
       setupPhotoInput();
     } else {
@@ -1908,6 +1914,37 @@
     }
   }
 
+  /** 轮廓填色试点：在相片区插入「AI 全色 / 轮廓填色」切换按钮（仅试点款）。 */
+  function setupAiModeTabs() {
+    const pid = lockedPid || currentPid || $('#product-select').value;
+    const old = $('#ai-mode-tabs');
+    if (old) old.remove();
+    if (!OUTLINE_PILOT_PIDS.has(pid)) return;   // 非试点款不显示，保持原界面
+    aiMode = 'full';                            // 每次进产品默认全色，避免残留上一款状态
+    const aiBtn = $('#ai-btn');
+    const tabs = document.createElement('div');
+    tabs.className = 'field';
+    tabs.id = 'ai-mode-tabs';
+    tabs.innerHTML = '<span class="opt-label">重繪方式 Redraw style</span>'
+      + '<div class="view-tabs">'
+      + '<button type="button" class="view-tab active" data-mode="full">🎨 AI 全色 Full colour</button>'
+      + '<button type="button" class="view-tab" data-mode="outline">🧵 輪廓填色 Outline + fill</button>'
+      + '</div>'
+      + '<small id="ai-mode-hint">輪廓填色：AI 先畫粗線條分區、每區填一個純色，方便你逐塊換紗色。 '
+      + 'Outline + fill: the AI draws bold outlined regions each filled with one solid colour, so you can recolour each area.</small>';
+    tabs.querySelectorAll('.view-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        aiMode = btn.dataset.mode;
+        tabs.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('active', b === btn));
+        const hint = $('#ai-mode-hint');
+        if (hint) hint.textContent = aiMode === 'outline'
+          ? '輪廓填色：AI 直接出「粗輪廓＋每區純色」的針織大色塊，和你逐塊換色時所見一致。'
+          : 'AI 全色：我們會按相片重繪成適合針織的清晰彩色圖案。';
+      });
+    });
+    if (aiBtn && aiBtn.parentNode) aiBtn.parentNode.insertBefore(tabs, aiBtn);
+  }
+
   async function runAiRedraw() {
     const pid = lockedPid || $('#product-select').value;
     const fileInput = $('#image-input');
@@ -1934,6 +1971,8 @@
         body: JSON.stringify({
           image: b64,
           style: $('#style-select').value,
+          // 轮廓填色试点：告知后端本次用「填色本」路径（后端对试点款白名单二次校验）
+          outline_mode: aiMode === 'outline',
           // 手繪兩色工藝：設計圖的底色 = 客戶此刻選的本體色。不傳的話後端
           // 按模板默認（紅色）重映射 → 客戶先選藍色再上載，出來的還是紅底
           //（2026-11-25 客戶實測發現）。
